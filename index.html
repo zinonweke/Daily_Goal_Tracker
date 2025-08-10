@@ -4,14 +4,47 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Daily Goal Tracker — Single-File App</title>
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="DGT">
 <!--
-Daily Goal Tracker (Single-File Web App) — PWA pack
-Same features, now installable on iOS via "Add to Home Screen".
+Daily Goal Tracker (Single-File Web App)
+Author: ChatGPT (Senior Front-End Eng. role)
+License: MIT (do whatever; attribution appreciated)
+
+WHAT THIS DOES
+• Manage tasks (add/edit/delete, reorder, toggle Daily vs Optional).
+• Check off tasks per day (Today view + date picker for any past day).
+• One-tap “Mark all done” and “Clear day”.
+• Progress visuals:
+  - 90-day calendar heatmap (0–100% completion color scale, tooltip).
+  - 30-day Chart.js line (or bar) of % completion by day.
+• Metrics & ranking: today %, rolling 7-day avg, calendar-month avg, longest & current 100% streaks.
+• Ranks: A (90–100), B (75–89), C (50–74), D (25–49), F (<25) — shown for Today, This Week, This Month.
+• Filters: show All / Complete / Incomplete for the selected day.
+• Data controls: Export JSON, Import JSON (merge/replace, validated), Reset (double confirm).
+• QoL: 1-step Undo, toast notifications, remembers last tab/date, keyboard shortcuts:
+    N = new task,  T = jump to Today,  C = clear selected day.
+• Accessible: semantic HTML, labels, focus states, keyboard nav, ARIA live regions.
+• Mobile-first, responsive, light/dark mode toggle (persisted).
+
+TECH
+• Vanilla HTML/CSS/JS in one file. No frameworks.
+• Data persisted to localStorage under key "dgt:v1".
+• Chart via CDN (Chart.js v4).
+• Lightweight heatmap = simple 7x~13 grid (no heavy libs).
+• Runs locally by opening this file in a browser. No build step.
+
+NOTES
+• “Daily” tasks count toward completion %. “Optional” tasks are tracked but excluded from the %.
+• Undo covers the last mutating action (add/edit/delete/reorder/complete/import/reset…).
+• Seed data is created on first load so visuals aren’t empty.
+
+ACCEPTANCE TEST HINTS
+• Add 3 tasks, mark all done today → header shows 100% and Rank A.
+• Navigate to yesterday, mark partial → heatmap + chart update.
+• Export → Reset → Import (Replace or Merge) → data restored.
+• Reorder tasks → reload → order persists.
+• Heatmap intensity darkens as completion % rises.
+
+Enjoy!
 -->
 <style>
   :root {
@@ -302,7 +335,7 @@ Same features, now installable on iOS via "Add to Home Screen".
             <button class="chip" data-filter="complete">Complete</button>
           </div>
         </div>
-        <div class="pwa-hint">Tip: Add to Home Screen for an offline-friendly shortcut.</div>
+        <div class="pwa-hint">Tip: Add this page to Home Screen for an offline-friendly shortcut.</div>
       </div>
 
       <div id="checklist" class="checklist" style="margin-top:12px;"></div>
@@ -378,7 +411,7 @@ Same features, now installable on iOS via "Add to Home Screen".
           </div>
           <div class="metric">
             <div class="label">This month avg</div>
-            <div class="value" id="mMonth">0%</div>
+            <div class="value" id="mMonth">0%</</div>
             <div class="mini"><span id="rMonth" class="badge rankF">Rank F</span></div>
           </div>
           <div class="metric">
@@ -407,6 +440,9 @@ Same features, now installable on iOS via "Add to Home Screen".
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 
 <script>
+/*** =========================
+ *  SIMPLE STATE & STORAGE
+ * ========================== */
 const STORAGE_KEY = 'dgt:v1';
 const PREF_KEY = 'dgt:prefs';
 
@@ -417,20 +453,20 @@ const todayISO = ()=> new Date().toISOString().slice(0,10);
 const toISO = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
 const fromISO = iso => {
   const [y,m,d] = iso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m-1, d, 12, 0, 0));
+  const dt = new Date(Date.UTC(y, m-1, d, 12, 0, 0)); // noon to avoid TZ surprises
   return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
 };
 const clamp = (x, a, b)=> Math.min(b, Math.max(a, x));
 
-let state = null;
-let prefs = null;
-let undoStack = [];
+let state = null;         // { tasks:[], completions:{}, meta:{} }
+let prefs = null;         // { tab:'daily'|'tasks'|'analytics', selectedDate:'YYYY-MM-DD', theme:'dark'|'light' }
+let undoStack = [];       // single-step: keep the previous snapshot only
 
 function load() {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw) {
     try { state = JSON.parse(raw); }
-    catch {}
+    catch { /* fallthrough to seed */ }
   }
   if (!state) seed();
 
@@ -443,6 +479,7 @@ function load() {
 }
 
 function seed() {
+  // Seed a couple of tasks + 30 days of sample completion
   const t1 = { id: uid(), title:'Exercise', daily:true, active:true, order:0 };
   const t2 = { id: uid(), title:'Read 30 mins', daily:true, active:true, order:1 };
   const t3 = { id: uid(), title:'Meditate', daily:false, active:true, order:2 };
@@ -451,7 +488,7 @@ function seed() {
   for (let i=0; i<35; i++){
     const d = new Date(now); d.setDate(now.getDate()-i);
     const iso = toISO(d);
-    const p = i%7;
+    const p = i%7; // varying pattern
     completions[iso] = {
       [t1.id]: p<=4,
       [t2.id]: p<=3,
@@ -466,9 +503,18 @@ function seed() {
   save();
 }
 
-function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
-function savePrefs() { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); }
-function snapshotForUndo() { undoStack = [JSON.parse(JSON.stringify(state))]; }
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function savePrefs() {
+  localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+}
+
+function snapshotForUndo() {
+  undoStack = [JSON.parse(JSON.stringify(state))];
+}
+
 function undo() {
   if (!undoStack.length) return toast('Nothing to undo');
   state = undoStack.pop();
@@ -477,14 +523,27 @@ function undo() {
   toast('Undone');
 }
 
+/*** =========================
+ *  HELPERS / CALCULATIONS
+ * ========================== */
 function uid(){ return 't' + Math.random().toString(36).slice(2,9); }
-function dailyTasks() { return state.tasks.filter(t=>t.active && t.daily).sort((a,b)=>a.order-b.order); }
-function allTasks() { return state.tasks.filter(t=>t.active).sort((a,b)=>a.order-b.order); }
-function getDayMap(iso) { return state.completions[iso] || {}; }
+
+function dailyTasks() {
+  return state.tasks.filter(t=>t.active && t.daily).sort((a,b)=>a.order-b.order);
+}
+function allTasks() {
+  return state.tasks.filter(t=>t.active).sort((a,b)=>a.order-b.order);
+}
+
+function getDayMap(iso) {
+  return state.completions[iso] || {};
+}
+
 function setCompletion(iso, taskId, done) {
   if (!state.completions[iso]) state.completions[iso] = {};
   state.completions[iso][taskId] = !!done;
 }
+
 function calcCompletion(iso) {
   const tasks = dailyTasks();
   const map = getDayMap(iso);
@@ -492,8 +551,18 @@ function calcCompletion(iso) {
   const done = tasks.filter(t => map[t.id]).length;
   return Math.round((done / tasks.length) * 100);
 }
-function rankFromPct(p) { return p>=90?'A': p>=75?'B': p>=50?'C': p>=25?'D':'F'; }
-function rankClass(r){ return ({A:'rankA',B:'rankB',C:'rankC',D:'rankD',F:'rankF'})[r] || 'rankF'; }
+
+function rankFromPct(p) {
+  if (p >= 90) return 'A';
+  if (p >= 75) return 'B';
+  if (p >= 50) return 'C';
+  if (p >= 25) return 'D';
+  return 'F';
+}
+
+function rankClass(r){
+  return ({A:'rankA',B:'rankB',C:'rankC',D:'rankD',F:'rankF'})[r] || 'rankF';
+}
 
 function getRolling(windowDays, refISO) {
   const ref = fromISO(refISO);
@@ -504,6 +573,7 @@ function getRolling(windowDays, refISO) {
   }
   return Math.round(sum / Math.max(1,count));
 }
+
 function getMonthAvg(refISO) {
   const d = fromISO(refISO);
   const y = d.getFullYear(), m = d.getMonth();
@@ -515,7 +585,9 @@ function getMonthAvg(refISO) {
   }
   return Math.round(sum / Math.max(1,count));
 }
+
 function getStreaks(refISO) {
+  // Current + longest streak of 100% days, walking back from refISO
   let current = 0, longest = 0;
   let running = 0;
   for (let i=0; i<365; i++){
@@ -528,6 +600,7 @@ function getStreaks(refISO) {
   }
   return { current, longest };
 }
+
 function lastNDays(n, refISO) {
   const arr = [];
   for (let i=n-1; i>=0; i--) {
@@ -537,17 +610,24 @@ function lastNDays(n, refISO) {
   return arr;
 }
 
+/*** =========================
+ *  RENDER: HEADER KPI
+ * ========================== */
 function renderHeader() {
   $('#datePicker').value = prefs.selectedDate;
   const pct = calcCompletion(prefs.selectedDate);
   const r = rankFromPct(pct);
   const pctEl = $('#todayPct');
   const rankEl = $('#todayRank');
+
   pctEl.textContent = pct + '% today';
   rankEl.textContent = 'Rank ' + r;
   rankEl.className = 'badge ' + rankClass(r);
 }
 
+/*** =========================
+ *  RENDER: DAILY CHECKLIST
+ * ========================== */
 function renderDaily() {
   const container = $('#checklist');
   container.innerHTML = '';
@@ -593,6 +673,9 @@ function renderDaily() {
   }
 }
 
+/*** =========================
+ *  RENDER: TASKS (CRUD + Reorder)
+ * ========================== */
 function renderTasks() {
   const list = $('#taskList');
   list.innerHTML = '';
@@ -618,6 +701,7 @@ function renderTasks() {
         <button class="btn small danger" data-act="delete" title="Delete task">🗑 Delete</button>
       </div>
     `;
+    // Drag & drop
     row.addEventListener('dragstart', e=>{
       row.classList.add('dragging');
       e.dataTransfer.setData('text/plain', t.id);
@@ -637,6 +721,7 @@ function renderTasks() {
 
     list.appendChild(row);
 
+    // Button actions
     $('.task-actions', row).addEventListener('click', e=>{
       if (!(e.target instanceof HTMLElement)) return;
       const act = e.target.dataset.act;
@@ -647,7 +732,7 @@ function renderTasks() {
         save(); renderTasks();
       } else if (act==='toggle') {
         snapshotForUndo();
-        t.daily = !t.daily;
+        t.daily = !t.daily; // toggle Daily/Optional
         save(); renderTasks(); renderDaily(); renderHeader(); renderHeatmap(); renderChart(); renderAnalyticsMini();
         toast(`${t.title} → ${t.daily? 'Daily' : 'Optional'}`);
       } else if (act==='edit') {
@@ -679,7 +764,7 @@ function moveTask(id, delta) {
   const arr = state.tasks.slice().sort((a,b)=>a.order-b.order);
   const idx = arr.findIndex(t=>t.id===id);
   if (idx<0) return;
-  const newIdx = Math.min(arr.length-1, Math.max(0, idx+delta));
+  const newIdx = clamp(idx+delta, 0, arr.length-1);
   const [item] = arr.splice(idx,1);
   arr.splice(newIdx,0,item);
   arr.forEach((t,i)=> t.order = i);
@@ -690,24 +775,41 @@ function confirmDeleteTask(t) {
   const ok = confirm(`Delete "${t.title}"? This also removes its checkmarks. This cannot be undone (except 1-step Undo).`);
   if (!ok) return;
   snapshotForUndo();
+  // Remove task
   state.tasks = state.tasks.filter(x=>x.id!==t.id);
+  // Remove from completions
   for (const d in state.completions) { delete state.completions[d][t.id]; }
   save(); renderTasks(); renderDaily(); renderHeader(); renderHeatmap(); renderChart(); renderAnalyticsMini();
   toast('Task deleted');
 }
 
+/*** =========================
+ *  RENDER: ANALYTICS
+ * ========================== */
 let trendChart = null;
 
 function renderHeatmap() {
   const el = $('#heatmap');
   el.innerHTML = '';
+  // 90 days grid ~ 13 weeks x 7 rows displayed as 13 x 7 (we'll transpose for readability)
   const days = lastNDays(90, prefs.selectedDate);
+  // We render in 13 columns, 7 rows (weeks x weekdays)
+  // Build columns of weeks
+  const weeks = [];
+  for (let i=0; i<days.length; i+=7) weeks.push(days.slice(i, i+7));
+  // If not multiple of 7, pad the first column
+  const flat = weeks.flat(); // for iteration
+  // We'll create 13*7 cells; if missing date, mark as empty style hm-0
+  const allDays = [];
+  // Ensure exactly 13*7 (91) cells; we use last 90, the first cell can be repeated or left as 0
   const need = 91;
   const daysPad = days.length<need ? Array(need-days.length).fill(null).concat(days) : days.slice(-need);
+  // Build grid by 7 rows, 13 cols = columns in CSS are 13; we append in column order
   const byWeek = [];
   for (let i=0;i<13;i++){
     byWeek.push(daysPad.slice(i*7, i*7+7));
   }
+  // Flatten column-wise to match grid-template-columns: repeat(13,1fr)
   const colMajor = byWeek.flat();
 
   colMajor.forEach(iso=>{
@@ -727,7 +829,7 @@ function renderHeatmap() {
       cell.addEventListener('blur', hideTooltip);
       cell.addEventListener('click', ()=>{
         prefs.selectedDate = iso; savePrefs();
-        switchTab('daily');
+        switchTab('daily'); // jump to daily for quick edits
         renderAll();
       });
     } else {
@@ -745,6 +847,7 @@ function renderChart() {
   const labels = lastNDays(30, prefs.selectedDate);
   const data = labels.map(d=> calcCompletion(d));
 
+  // small delay to show shimmer nicely
   setTimeout(()=>{
     if (trendChart) { trendChart.destroy(); }
     const ctx = $('#trendChart').getContext('2d');
@@ -768,7 +871,11 @@ function renderChart() {
         },
         plugins: {
           legend: { display: false },
-          tooltip: { callbacks: { label: ctx => ` ${ctx.raw}%` } }
+          tooltip: {
+            callbacks: {
+              label: ctx => ` ${ctx.raw}%`
+            }
+          }
         }
       }
     });
@@ -795,29 +902,32 @@ function renderAnalyticsMini() {
   rMonth.textContent = 'Rank ' + rm; rMonth.className = 'badge ' + rankClass(rm);
 }
 
+/*** =========================
+ *  TABS / NAV / THEME
+ * ========================== */
 function switchTab(id) {
   prefs.tab = id;
   savePrefs();
   const tabs = [
     {btn:'#tab-daily', panel:'#panel-daily', id:'daily'},
     {btn:'#tab-tasks', panel:'#panel-tasks', id:'tasks'},
-    {btn:'#panel-analytics', panel:'#panel-analytics', id:'analytics'}
+    {btn:'#tab-analytics', panel:'#panel-analytics', id:'analytics'},
   ];
-  // Fix: correct mapping for analytics tab button
-  $('#tab-daily').setAttribute('aria-selected', id==='daily' ? 'true' : 'false');
-  $('#tab-tasks').setAttribute('aria-selected', id==='tasks' ? 'true' : 'false');
-  $('#tab-analytics').setAttribute('aria-selected', id==='analytics' ? 'true' : 'false');
-
-  $('#panel-daily').hidden = id!=='daily';
-  $('#panel-tasks').hidden = id!=='tasks';
-  $('#panel-analytics').hidden = id!=='analytics';
-
+  tabs.forEach(({btn,panel,id:tid})=>{
+    $(btn).setAttribute('aria-selected', tid===id ? 'true' : 'false');
+    $(panel).hidden = tid!==id;
+  });
+  // lazy renders
   if (id==='analytics'){ renderHeatmap(); renderChart(); renderAnalyticsMini(); }
   if (id==='daily'){ renderDaily(); }
   if (id==='tasks'){ renderTasks(); }
 }
 
+/*** =========================
+ *  EVENTS
+ * ========================== */
 function bindEvents() {
+  // Date controls
   $('#datePicker').addEventListener('change', e=>{
     prefs.selectedDate = e.target.value || todayISO();
     savePrefs();
@@ -836,16 +946,19 @@ function bindEvents() {
   });
   $('#todayBtn').addEventListener('click', ()=>{ prefs.selectedDate = todayISO(); savePrefs(); renderAll(); });
 
+  // Tab click
   $('#tab-daily').addEventListener('click', ()=> switchTab('daily'));
   $('#tab-tasks').addEventListener('click', ()=> switchTab('tasks'));
   $('#tab-analytics').addEventListener('click', ()=> switchTab('analytics'));
 
+  // Filter chips
   $$('.chip').forEach(ch => ch.addEventListener('click', ()=>{
     $$('.chip').forEach(x=> x.classList.remove('active'));
     ch.classList.add('active');
     renderDaily();
   }));
 
+  // Daily bulk actions
   $('#markAllDone').addEventListener('click', ()=>{
     const tasks = dailyTasks();
     if (!tasks.length) return toast('No daily tasks to mark');
@@ -864,6 +977,7 @@ function bindEvents() {
     toast('Day cleared');
   });
 
+  // Task form
   $('#taskForm').addEventListener('submit', e=>{
     e.preventDefault();
     const id = $('#taskId').value.trim();
@@ -887,13 +1001,16 @@ function bindEvents() {
     save(); renderTasks(); renderDaily(); renderHeader(); renderHeatmap(); renderChart(); renderAnalyticsMini();
   });
 
+  // Quick add (FAB)
   $('#fabAdd').addEventListener('click', ()=>{
     switchTab('tasks');
     $('#taskTitle').focus();
   });
 
+  // Undo
   $('#undoBtn').addEventListener('click', undo);
 
+  // Theme
   $('#themeToggle').addEventListener('click', ()=>{
     const isLight = document.body.dataset.theme==='light';
     document.body.dataset.theme = isLight ? 'dark' : 'light';
@@ -902,6 +1019,7 @@ function bindEvents() {
     savePrefs();
   });
 
+  // Export
   $('#exportBtn').addEventListener('click', ()=>{
     const blob = new Blob([JSON.stringify(state, null, 2)], {type:'application/json'});
     const a = document.createElement('a');
@@ -911,6 +1029,7 @@ function bindEvents() {
     toast('Exported JSON');
   });
 
+  // Import
   $('#importInput').addEventListener('change', async (e)=>{
     const file = e.target.files?.[0];
     if (!file) return;
@@ -923,15 +1042,17 @@ function bindEvents() {
     } catch (err) { alert('Invalid JSON file.'); }
   });
 
+  // Reset
   $('#resetBtn').addEventListener('click', ()=>{
     if (!confirm('Reset ALL data? This will erase tasks and history.')) return;
     if (!confirm('Are you absolutely sure?')) return;
     snapshotForUndo();
-    seed();
+    seed(); // re-seed fresh instance
     toast('All data reset (seeded)');
     renderAll();
   });
 
+  // Keyboard shortcuts
   document.addEventListener('keydown', (e)=>{
     if (e.target && ['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)) return;
     if (e.key==='n' || e.key==='N'){ switchTab('tasks'); $('#taskTitle').focus(); e.preventDefault(); }
@@ -940,13 +1061,18 @@ function bindEvents() {
   });
 }
 
+/*** =========================
+ *  IMPORT VALIDATION
+ * ========================== */
 function importData(json, mode='merge') {
+  // Basic schema check
   if (!json || typeof json!=='object') return alert('Invalid data');
   if (!Array.isArray(json.tasks) || typeof json.completions!=='object') return alert('JSON missing required keys.');
 
   snapshotForUndo();
 
   if (mode==='replace') {
+    // Regenerate duplicate IDs if any
     const ids = new Set();
     json.tasks.forEach(t=>{
       if (!t.id || ids.has(t.id)) t.id = ensureUniqueId(uid(), ids);
@@ -958,6 +1084,7 @@ function importData(json, mode='merge') {
       meta: { createdAt: state.meta?.createdAt || new Date().toISOString(), version: 1 }
     };
   } else {
+    // merge: add or update tasks, preserve order by appending new at end
     const existingIds = new Set(state.tasks.map(t=>t.id));
     const map = new Map(state.tasks.map(t=>[t.id,t]));
     const ids = new Set(state.tasks.map(t=>t.id));
@@ -974,6 +1101,7 @@ function importData(json, mode='merge') {
         state.tasks.push(nt);
       }
     });
+    // merge completions
     const validIds = new Set(state.tasks.map(t=>t.id));
     const inc = sanitizeCompletions(json.completions, validIds);
     for (const d in inc) {
@@ -1003,12 +1131,18 @@ function sanitizeCompletions(comp, validIds) {
   }
   return out;
 }
+
 function ensureUniqueId(id, existing=new Set(state.tasks.map(t=>t.id))) {
   let x = id;
   while (existing.has(x)) x = uid();
   return x;
 }
-function escapeHtml(s){ return s.replace(/[&<>\"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',\"'\":'&#039;' }[c])); }
+
+/*** =========================
+ *  UI UTILITIES
+ * ========================== */
+function escapeHtml(s){ return s.replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[c])); }
+
 function showTooltip(ev, text) {
   const tip = $('#tooltip');
   tip.textContent = text;
@@ -1022,6 +1156,7 @@ function hideTooltip() {
   tip.style.opacity = 0;
   tip.setAttribute('aria-hidden','true');
 }
+
 function toast(msg) {
   const wrap = $('.toasts');
   const el = document.createElement('div');
@@ -1030,27 +1165,36 @@ function toast(msg) {
   setTimeout(()=> { el.style.opacity = '0'; el.style.transform = 'translateY(-6px)'; }, 2200);
   setTimeout(()=> el.remove(), 2700);
 }
+
+/*** =========================
+ *  RENDER ALL
+ * ========================== */
 function renderAll() {
+  // guard selected date within reasonable range (ISO valid)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(prefs.selectedDate)) prefs.selectedDate = todayISO();
   renderHeader();
   renderDaily();
   renderTasks();
   if (prefs.tab==='analytics'){ renderHeatmap(); renderChart(); }
   renderAnalyticsMini();
-  switchTab(prefs.tab);
+  switchTab(prefs.tab); // ensure proper visibility states
 }
+
+/*** =========================
+ *  INIT
+ * ========================== */
 load();
 bindEvents();
 renderAll();
-if (!document.getElementById('datePicker').value) { document.getElementById('datePicker').value = prefs.selectedDate; }
-document.addEventListener('focusin', hideTooltip);
 
-// Register service worker (PWA)
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(()=>{});
-  });
-}
+/*** Prefill today's date input default if empty ***/
+if (!$('#datePicker').value) { $('#datePicker').value = prefs.selectedDate; }
+
+/*** =========================
+ *  ACCESSIBILITY extras
+ * ========================== */
+document.addEventListener('focusin', hideTooltip);
 </script>
 </body>
 </html>
+
